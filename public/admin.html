@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>42 tech · Admin</title>
+  <meta name="theme-color" content="#0b1020">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/icon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="container">
+
+    <!-- Login -->
+    <section id="login">
+      <header class="brand">
+        <svg class="wifi-logo" viewBox="0 0 120 120" aria-hidden="true">
+          <g fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round">
+            <path d="M24.6 52.6 A50 50 0 0 1 95.4 52.6"/>
+            <path d="M36 64 A34 34 0 0 1 84 64"/>
+            <path d="M47.3 75.3 A18 18 0 0 1 72.7 75.3"/>
+          </g>
+          <circle cx="60" cy="88" r="7" fill="currentColor"/>
+        </svg>
+        <h1>Admin Login</h1>
+        <p class="tagline">42 tech WiFi control panel</p>
+      </header>
+      <form id="loginForm" class="card" autocomplete="on">
+        <label>Username<input name="username" required autocomplete="username"></label>
+        <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+        <button type="submit" class="btn" style="width:100%">Log in</button>
+      </form>
+    </section>
+
+    <!-- Admin app -->
+    <section id="app" class="hidden" style="display:flex;flex-direction:column;gap:18px">
+      <div class="topbar">
+        <div class="who">
+          <svg class="wifi-logo small" viewBox="0 0 120 120" aria-hidden="true">
+            <g fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round">
+              <path d="M24.6 52.6 A50 50 0 0 1 95.4 52.6"/>
+              <path d="M36 64 A34 34 0 0 1 84 64"/>
+              <path d="M47.3 75.3 A18 18 0 0 1 72.7 75.3"/>
+            </g>
+            <circle cx="60" cy="88" r="7" fill="currentColor"/>
+          </svg>
+          <h1>42 tech Admin</h1>
+        </div>
+        <button id="logoutBtn" class="ghost small-btn" type="button">Log out</button>
+      </div>
+
+      <div class="card">
+        <h2>Register a WiFi network</h2>
+        <form id="netForm">
+          <div class="row">
+            <label>Network name<input name="name" placeholder="e.g. Mutare Cafe WiFi" required></label>
+            <label>SSID (optional)<input name="ssid" placeholder="e.g. CAFE-5G"></label>
+          </div>
+          <button type="submit" class="btn" style="width:100%">Register network</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Your networks</h2>
+        <div id="networkList"><p class="small">Loading…</p></div>
+      </div>
+
+      <div id="manage" class="card hidden">
+        <h2 id="manageTitle">Manage network</h2>
+
+        <h3 class="section-title">Create a token key</h3>
+        <form id="tokenForm">
+          <div class="row">
+            <label>Duration<input name="durationValue" type="number" min="1" value="1" required></label>
+            <label>Unit
+              <select name="durationUnit">
+                <option value="1">Minutes</option>
+                <option value="60" selected>Hours</option>
+                <option value="1440">Days</option>
+              </select>
+            </label>
+            <label>Data (MB, 0 = unlimited)<input name="dataMB" type="number" min="0" value="0"></label>
+          </div>
+          <button type="submit" class="btn" style="width:100%">Create token</button>
+        </form>
+        <div id="newToken" class="new-token hidden"></div>
+
+        <h3 class="section-title">Tokens</h3>
+        <div class="table-wrap" id="tokenTable"></div>
+
+        <h3 class="section-title">Connected devices</h3>
+        <p class="small">Refreshes automatically every 10 seconds.</p>
+        <div id="devices"></div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span class="brand-mark">42 tech</span>
+      <p>&copy; 2026 42 tech. All rights reserved.</p>
+      <p>
+        <button class="linkbtn" data-about type="button">About</button> ·
+        <button id="installBtn" class="linkbtn hidden" type="button">Install app</button>
+      </p>
+    </footer>
+  </main>
+
+  <script src="/common.js"></script>
+  <script src="/admin.js"></script>
+</body>
+</html>

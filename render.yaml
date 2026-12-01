@@ -1,0 +1,23 @@
+# Render Blueprint: deploys the 42 tech WiFi portal as a free web service.
+# Storage uses a free Postgres database (Neon) via DATABASE_URL, because Render's
+# free plan has no persistent disk.
+services:
+  - type: web
+    name: 42-tech-wifi
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: NODE_ENV
+        value: production
+      - key: ADMIN_USER
+        value: admin
+      - key: ADMIN_PASSWORD
+        sync: false   # you will be asked for this value in the Render dashboard
+      - key: DATABASE_URL
+        sync: false   # paste your Neon (or other Postgres) connection string

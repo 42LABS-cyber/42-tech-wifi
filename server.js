@@ -1,0 +1,347 @@
+const express = require('express');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { Pool } = require('pg');
+
+const PORT = process.env.PORT || 3000;
+const ADMIN_USER = process.env.ADMIN_USER || 'admin';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin42';
+const DB_FILE = path.join(__dirname, 'data.json');
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const MB = 1024 * 1024;
+
+if (ADMIN_PASSWORD === 'admin42') {
+  console.warn('[42 tech] WARNING: using the default admin password. Set ADMIN_PASSWORD before going live.');
+}
+
+// Postgres (Neon) when DATABASE_URL is set; otherwise a local data.json file for development
+const pool = process.env.DATABASE_URL
+  ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 5 })
+  : null;
+
+const app = express();
+app.use(express.json({ limit: '100kb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+// ---------- storage ----------
+let db = { networks: [], tokens: [], devices: [] };
+
+async function initStorage() {
+  if (pool) {
+    await pool.query(`CREATE TABLE IF NOT EXISTS app_state (
+      id INTEGER PRIMARY KEY,
+      data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ DEFAULT now()
+    )`);
+    const r = await pool.query('SELECT data FROM app_state WHERE id = 1');
+    if (r.rows[0]) db = r.rows[0].data;
+    console.log('[42 tech] Storage: Postgres');
+  } else {
+    if (process.env.NODE_ENV === 'production') {
+      console.warn('[42 tech] WARNING: DATABASE_URL is not set. Data will not survive restarts on Render.');
+    }
+    if (fs.existsSync(DB_FILE)) db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    console.log('[42 tech] Storage: data.json');
+  }
+}
+
+// Writes are queued so they happen in order and never overlap
+let writeChain = Promise.resolve();
+function persist(json) {
+  writeChain = writeChain.then(async () => {
+    if (pool) {
+      await pool.query(
+        `INSERT INTO app_state (id, data, updated_at) VALUES (1, $1, now())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+        [json]
+      );
+    } else {
+      fs.writeFileSync(DB_FILE, json);
+    }
+  }).catch((err) => console.error('[42 tech] Save failed:', err.message));
+  return writeChain;
+}
+function save() { persist(JSON.stringify(db)); }
+
+// ---------- helpers ----------
+const uid = (n = 8) => crypto.randomBytes(n).toString('hex');
+const round = (x) => Math.round(x * 100) / 100;
+const normMac = (m) => String(m || '').trim().toUpperCase().replace(/-/g, ':');
+function makeCode() {
+  const bytes = crypto.randomBytes(8);
+  let c = '';
+  for (const b of bytes) c += CODE_CHARS[b % CODE_CHARS.length];
+  return c.slice(0, 4) + '-' + c.slice(4);
+}
+const findDevice = (networkId, mac) => db.devices.find(d => d.networkId === networkId && d.mac === mac);
+
+// token status: unused | active | expired | revoked
+function tokenStatus(t, now = Date.now()) {
+  if (t.revoked) return 'revoked';
+  if (!t.activatedAt) return 'unused';
+  if (now >= t.expiresAt) return 'expired';
+  if (t.dataMB > 0 && t.usedBytes / MB >= t.dataMB) return 'expired';
+  return 'active';
+}
+
+// device view: active | pending | expired | disconnected
+function deviceView(d, now = Date.now()) {
+  const t = d.tokenCode ? db.tokens.find(x => x.code === d.tokenCode) : null;
+  let category = 'pending';
+  let timeLeftSec = 0;
+  let dataLimitMB = 0;
+  let dataLeftMB = null;
+  if (d.blocked) category = 'disconnected';
+  else if (t) {
+    const st = tokenStatus(t, now);
+    if (st === 'active') {
+      category = 'active';
+      timeLeftSec = Math.max(0, Math.floor((t.expiresAt - now) / 1000));
+      if (t.dataMB > 0) {
+        dataLimitMB = t.dataMB;
+        dataLeftMB = Math.max(0, round(t.dataMB - t.usedBytes / MB));
+      }
+    } else if (st === 'revoked') category = 'disconnected';
+    else category = 'expired';
+  }
+  return {
+    mac: d.mac,
+    ip: d.ip || '',
+    category,
+    tokenCode: t ? t.code : null,
+    usedMB: round(d.usedBytes / MB),
+    dataLimitMB,
+    dataLeftMB,
+    timeLeftSec,
+    lastSeen: d.lastSeen || null
+  };
+}
+
+// ---------- admin sessions ----------
+const sessions = new Map();
+function requireAdmin(req, res, next) {
+  const h = req.headers.authorization || '';
+  const token = h.startsWith('Bearer ') ? h.slice(7) : '';
+  const exp = sessions.get(token);
+  if (!exp || exp < Date.now()) {
+    sessions.delete(token);
+    return res.status(401).json({ error: 'Please log in again' });
+  }
+  next();
+}
+
+// ---------- health + pages ----------
+app.get('/healthz', (req, res) => res.json({ ok: true, time: Date.now() }));
+app.get('/admin', (req, res) => res.sendFile(path.join(__dirname, 'public', 'admin.html')));
+
+// ---------- public API (main page) ----------
+app.get('/api/network/:id', (req, res) => {
+  const n = db.networks.find(x => x.id === req.params.id);
+  if (!n) return res.status(404).json({ error: 'Network not registered' });
+  res.json({ id: n.id, name: n.name, ssid: n.ssid });
+});
+
+app.post('/api/redeem', (req, res) => {
+  const { networkId, code, mac: rawMac } = req.body || {};
+  const net = db.networks.find(n => n.id === networkId);
+  if (!net) return res.status(404).json({ error: 'This WiFi network is not registered' });
+  const mac = normMac(rawMac);
+  if (!mac) return res.status(400).json({ error: 'We could not read your device. Reconnect to the WiFi and try again.' });
+
+  const key = String(code || '').trim().toUpperCase();
+  const t = db.tokens.find(x => x.networkId === networkId && x.code === key);
+  if (!t) return res.status(400).json({ error: 'Invalid token key' });
+
+  const now = Date.now();
+  const st = tokenStatus(t, now);
+  if (st === 'revoked') return res.status(403).json({ error: 'This token has been cancelled' });
+  if (st === 'expired') return res.status(403).json({ error: 'This token has expired' });
+  if (t.deviceMac && t.deviceMac !== mac) return res.status(403).json({ error: 'This token is already in use on another device' });
+
+  if (!t.activatedAt) {
+    t.activatedAt = now;
+    t.expiresAt = now + t.durationMinutes * 60 * 1000;
+    t.deviceMac = mac;
+  }
+
+  let d = findDevice(networkId, mac);
+  if (!d) {
+    d = { id: uid(), networkId, mac, ip: req.ip, usedBytes: 0, lastTotal: 0, lastSeen: now, blocked: false, tokenCode: null };
+    db.devices.push(d);
+  }
+  d.blocked = false;
+  d.tokenCode = t.code;
+  d.lastSeen = now;
+  save();
+  res.json({ ok: true, ...deviceView(d, now) });
+});
+
+app.get('/api/status', (req, res) => {
+  const d = findDevice(String(req.query.networkId || ''), normMac(req.query.mac));
+  if (!d) return res.json({ category: 'pending', timeLeftSec: 0, dataLeftMB: null });
+  res.json(deviceView(d));
+});
+
+// ---------- admin API ----------
+app.post('/api/admin/login', (req, res) => {
+  const { username, password } = req.body || {};
+  if (username !== ADMIN_USER || password !== ADMIN_PASSWORD) {
+    return res.status(401).json({ error: 'Wrong username or password' });
+  }
+  const token = uid(24);
+  sessions.set(token, Date.now() + 12 * 60 * 60 * 1000);
+  res.json({ token });
+});
+
+app.post('/api/admin/logout', requireAdmin, (req, res) => {
+  sessions.delete((req.headers.authorization || '').slice(7));
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/networks', requireAdmin, (req, res) => {
+  const now = Date.now();
+  res.json(db.networks.map(n => {
+    const devs = db.devices.filter(d => d.networkId === n.id).map(d => deviceView(d, now));
+    return {
+      ...n,
+      activeDevices: devs.filter(d => d.category === 'active').length,
+      deviceCount: devs.length,
+      tokenCount: db.tokens.filter(t => t.networkId === n.id).length
+    };
+  }));
+});
+
+app.post('/api/admin/networks', requireAdmin, (req, res) => {
+  const name = String(req.body?.name || '').trim().slice(0, 60);
+  const ssid = String(req.body?.ssid || '').trim().slice(0, 60);
+  if (!name) return res.status(400).json({ error: 'Give your WiFi network a name' });
+  const net = { id: uid(6), name, ssid, secret: uid(16), createdAt: Date.now() };
+  db.networks.push(net);
+  save();
+  res.status(201).json(net);
+});
+
+app.delete('/api/admin/networks/:id', requireAdmin, (req, res) => {
+  const id = req.params.id;
+  if (!db.networks.some(n => n.id === id)) return res.status(404).json({ error: 'Network not found' });
+  db.networks = db.networks.filter(n => n.id !== id);
+  db.tokens = db.tokens.filter(t => t.networkId !== id);
+  db.devices = db.devices.filter(d => d.networkId !== id);
+  save();
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/networks/:id/tokens', requireAdmin, (req, res) => {
+  const now = Date.now();
+  res.json(db.tokens
+    .filter(t => t.networkId === req.params.id)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map(t => ({
+      code: t.code,
+      status: tokenStatus(t, now),
+      durationMinutes: t.durationMinutes,
+      dataMB: t.dataMB,
+      usedMB: round(t.usedBytes / MB),
+      deviceMac: t.deviceMac,
+      activatedAt: t.activatedAt,
+      expiresAt: t.expiresAt,
+      createdAt: t.createdAt
+    })));
+});
+
+app.post('/api/admin/networks/:id/tokens', requireAdmin, (req, res) => {
+  const net = db.networks.find(n => n.id === req.params.id);
+  if (!net) return res.status(404).json({ error: 'Network not found' });
+  const minutes = Math.floor(Number(req.body?.durationMinutes));
+  const dataMB = Math.max(0, Math.floor(Number(req.body?.dataMB) || 0));
+  if (!(minutes >= 1 && minutes <= 525600)) return res.status(400).json({ error: 'Set a duration of at least 1 minute' });
+  let code;
+  do { code = makeCode(); } while (db.tokens.some(t => t.code === code));
+  const t = {
+    code, networkId: net.id, durationMinutes: minutes, dataMB,
+    createdAt: Date.now(), activatedAt: null, expiresAt: null,
+    deviceMac: null, usedBytes: 0, revoked: false
+  };
+  db.tokens.push(t);
+  save();
+  res.status(201).json(t);
+});
+
+app.delete('/api/admin/networks/:id/tokens/:code', requireAdmin, (req, res) => {
+  const t = db.tokens.find(x => x.networkId === req.params.id && x.code === req.params.code);
+  if (!t) return res.status(404).json({ error: 'Token not found' });
+  t.revoked = true;
+  save();
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/networks/:id/devices', requireAdmin, (req, res) => {
+  const now = Date.now();
+  const groups = { active: [], pending: [], expired: [], disconnected: [] };
+  for (const d of db.devices.filter(x => x.networkId === req.params.id)) {
+    const v = deviceView(d, now);
+    groups[v.category].push(v);
+  }
+  res.json(groups);
+});
+
+app.post('/api/admin/networks/:id/devices/:mac/disconnect', requireAdmin, (req, res) => {
+  const d = findDevice(req.params.id, normMac(req.params.mac));
+  if (!d) return res.status(404).json({ error: 'Device not found' });
+  d.blocked = true;
+  const t = d.tokenCode ? db.tokens.find(x => x.code === d.tokenCode) : null;
+  if (t) t.revoked = true;
+  save();
+  res.json({ ok: true });
+});
+
+// ---------- gateway API (router sync) ----------
+app.post('/api/gateway/sync', (req, res) => {
+  const secret = req.headers['x-network-secret'];
+  const net = db.networks.find(n => n.secret === secret);
+  if (!net) return res.status(401).json({ error: 'Invalid network secret' });
+
+  const now = Date.now();
+  for (const r of (req.body?.devices || [])) {
+    const mac = normMac(r.mac);
+    if (!mac) continue;
+    let d = findDevice(net.id, mac);
+    if (!d) {
+      d = { id: uid(), networkId: net.id, mac, ip: '', usedBytes: 0, lastTotal: 0, lastSeen: now, blocked: false, tokenCode: null };
+      db.devices.push(d);
+    }
+    d.ip = String(r.ip || d.ip || '');
+    d.lastSeen = now;
+    const total = Math.max(0, Number(r.bytesDown) || 0) + Math.max(0, Number(r.bytesUp) || 0);
+    const delta = total >= d.lastTotal ? total - d.lastTotal : total; // counter reset on router reboot
+    d.lastTotal = total;
+    d.usedBytes += delta;
+    const t = d.tokenCode ? db.tokens.find(x => x.code === d.tokenCode) : null;
+    if (t && t.deviceMac === mac) t.usedBytes += delta;
+  }
+  save();
+
+  const allowed = db.devices
+    .filter(d => d.networkId === net.id && deviceView(d, now).category === 'active')
+    .map(d => d.mac);
+  res.json({ allowed, serverTime: now });
+});
+
+// ---------- start ----------
+initStorage()
+  .then(() => {
+    app.listen(PORT, () => {
+      console.log(`42 tech WiFi portal running on port ${PORT}`);
+    });
+  })
+  .catch((err) => {
+    console.error('[42 tech] Failed to start:', err);
+    process.exit(1);
+  });
+
+// Finish pending writes before shutting down (Render sends SIGTERM on redeploy)
+process.on('SIGTERM', async () => {
+  await writeChain;
+  process.exit(0);
+});

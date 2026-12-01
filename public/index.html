@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>42 tech · WiFi Access</title>
+  <meta name="description" content="Enter your 42 tech token key to get WiFi internet access.">
+  <meta name="theme-color" content="#0b1020">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icons/icon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="container">
+    <header class="brand">
+      <svg class="wifi-logo" viewBox="0 0 120 120" aria-hidden="true">
+        <g fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round">
+          <path d="M24.6 52.6 A50 50 0 0 1 95.4 52.6"/>
+          <path d="M36 64 A34 34 0 0 1 84 64"/>
+          <path d="M47.3 75.3 A18 18 0 0 1 72.7 75.3"/>
+        </g>
+        <circle cx="60" cy="88" r="7" fill="currentColor"/>
+      </svg>
+      <h1>WiFi Access</h1>
+      <p class="tagline">Enter your token key to start browsing</p>
+    </header>
+
+    <section class="card">
+      <p id="netName" class="small"></p>
+      <p id="msg" class="msg hidden" role="status"></p>
+
+      <form id="tokenForm" class="hidden" autocomplete="off">
+        <label>Token key
+          <input id="code" class="code" name="code" placeholder="XXXX-XXXX" maxlength="12" autocapitalize="characters" required>
+        </label>
+        <button type="submit" class="btn" style="width:100%">Connect to WiFi</button>
+      </form>
+
+      <div id="status" class="status hidden">
+        <div class="big" id="bigText">You are connected</div>
+        <div class="stats">
+          <div><span>Time left</span><strong id="timeLeft">--:--:--</strong></div>
+          <div><span>Data left</span><strong id="dataLeft">--</strong></div>
+        </div>
+        <p class="small">Keep this page open or come back to it any time to check your time.</p>
+      </div>
+
+      <button id="installBtn" class="ghost hidden" type="button">Install 42 tech as an app</button>
+    </section>
+
+    <footer class="footer">
+      <span class="brand-mark">42 tech</span>
+      <p>&copy; 2026 42 tech. All rights reserved.</p>
+      <p>
+        <button class="linkbtn" data-about type="button">About</button> ·
+        <a href="/admin">Admin</a>
+      </p>
+    </footer>
+  </main>
+
+  <script src="/common.js"></script>
+  <script src="/main.js"></script>
+</body>
+</html>
