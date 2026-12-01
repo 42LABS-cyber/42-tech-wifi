@@ -1,0 +1,9 @@
+{
+  "name": "42-tech-wifi",
+  "version": "1.0.0",
+  "description": "42 tech WiFi token portal (admin + main pages, installable PWA)",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "license": "UNLICENSED",
+  "dependencies": { "express": "^4.19.2" }
+}
