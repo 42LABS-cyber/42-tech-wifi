@@ -25,7 +25,7 @@ app.use(express.json({ limit: '100kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ---------- storage ----------
-let db = { networks: [], tokens: [], devices: [], hotspots: [] };
+let db = { networks: [], tokens: [], devices: [], hotspots: [], packages: [], sales: [] };
 
 async function initStorage() {
   if (pool) {
@@ -48,7 +48,7 @@ async function initStorage() {
   db.hotspots = Array.isArray(db.hotspots) ? db.hotspots : [];
   db.networks = Array.isArray(db.networks) ? db.networks : [];
   db.tokens = Array.isArray(db.tokens) ? db.tokens : [];
-  db.devices = Array.isArray(db.devices) ? db.devices : [];
+  db.devices = Array.isArray(db.devices) ? db.devices : [];\n  db.packages = Array.isArray(db.packages) ? db.packages : [];\n  db.sales = Array.isArray(db.sales) ? db.sales : [];
 }
 
 // Writes are queued so they happen in order and never overlap
@@ -374,6 +374,66 @@ app.get('/api/admin/analytics', requireAdmin, (req, res) => {
     hotspotInventoryDevices: db.hotspots.reduce((sum, h) => sum + (h.devices || []).length, 0),
     generatedAt: now
   });
+});
+
+// ---------- packages, voucher batches and sales ledger ----------
+app.get('/api/admin/packages', requireAdmin, (req, res) => {
+  res.json(db.packages.map(p => ({ ...p, salesCount: db.sales.filter(s => s.packageId === p.id && s.status === 'recorded').length })));
+});
+
+app.post('/api/admin/packages', requireAdmin, (req, res) => {
+  const network = db.networks.find(n => n.id === req.body?.networkId);
+  const name = String(req.body?.name || '').trim().slice(0, 60);
+  const durationMinutes = Math.floor(Number(req.body?.durationMinutes));
+  const dataMB = Math.max(0, Math.floor(Number(req.body?.dataMB) || 0));
+  const price = Number(req.body?.price);
+  const currency = String(req.body?.currency || 'USD').trim().toUpperCase().slice(0, 8);
+  if (!network) return res.status(400).json({ error: 'Choose a registered network' });
+  if (!name || !(durationMinutes >= 1 && durationMinutes <= 525600) || !Number.isFinite(price) || price < 0 || price > 1000000) return res.status(400).json({ error: 'Enter a package name, valid duration and non-negative price' });
+  const p = { id: uid(8), networkId: network.id, name, durationMinutes, dataMB, price: round(price), currency, active: true, createdAt: Date.now() };
+  db.packages.push(p); save(); res.status(201).json(p);
+});
+
+app.patch('/api/admin/packages/:id', requireAdmin, (req, res) => {
+  const p = db.packages.find(x => x.id === req.params.id);
+  if (!p) return res.status(404).json({ error: 'Package not found' });
+  if (req.body?.active !== undefined) p.active = Boolean(req.body.active);
+  if (req.body?.name !== undefined) p.name = String(req.body.name).trim().slice(0, 60);
+  if (req.body?.price !== undefined) {
+    const price = Number(req.body.price);
+    if (!Number.isFinite(price) || price < 0 || price > 1000000) return res.status(400).json({ error: 'Invalid price' });
+    p.price = round(price);
+  }
+  save(); res.json(p);
+});
+
+app.post('/api/admin/packages/:id/vouchers', requireAdmin, (req, res) => {
+  const p = db.packages.find(x => x.id === req.params.id && x.active);
+  if (!p) return res.status(404).json({ error: 'Active package not found' });
+  const quantity = Math.floor(Number(req.body?.quantity));
+  if (!(quantity >= 1 && quantity <= 100)) return res.status(400).json({ error: 'Generate between 1 and 100 vouchers per batch' });
+  const vouchers = [];
+  for (let i = 0; i < quantity; i++) {
+    let code; do { code = makeCode(); } while (db.tokens.some(t => t.code === code));
+    const t = { code, networkId: p.networkId, packageId: p.id, durationMinutes: p.durationMinutes, dataMB: p.dataMB, createdAt: Date.now(), activatedAt: null, expiresAt: null, deviceMac: null, usedBytes: 0, revoked: false };
+    db.tokens.push(t); vouchers.push({ code, packageName: p.name });
+  }
+  save(); res.status(201).json({ vouchers, quantity });
+});
+
+// This records a sale entered by the operator; it does not collect or verify payment.
+app.post('/api/admin/sales', requireAdmin, (req, res) => {
+  const p = db.packages.find(x => x.id === req.body?.packageId);
+  if (!p) return res.status(404).json({ error: 'Package not found' });
+  const quantity = Math.floor(Number(req.body?.quantity));
+  if (!(quantity >= 1 && quantity <= 100)) return res.status(400).json({ error: 'Quantity must be from 1 to 100' });
+  const amount = round(p.price * quantity);
+  const sale = { id: uid(8), packageId: p.id, packageName: p.name, quantity, amount, currency: p.currency, paymentMethod: String(req.body?.paymentMethod || 'manual').trim().slice(0, 30), paymentStatus: 'operator-recorded', status: 'recorded', createdAt: Date.now() };
+  db.sales.push(sale); save(); res.status(201).json(sale);
+});
+
+app.get('/api/admin/sales', requireAdmin, (req, res) => {
+  res.json({ sales: [...db.sales].sort((a,b) => b.createdAt-a.createdAt), totals: db.sales.filter(s => s.status === 'recorded').reduce((out,s) => { out[s.currency] = round((out[s.currency] || 0) + s.amount); return out; }, {}) });
 });
 
 // ---------- personal mobile hotspot management ----------
