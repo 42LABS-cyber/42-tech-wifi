@@ -52,6 +52,41 @@
       </div>
 
       <div class="card">
+        <h2>Live overview</h2>
+        <div id="analytics" class="stats-grid"><p class="small">Loading overview…</p></div>
+      </div>
+
+      <div class="card">
+      
+        <h2>Packages & vouchers</h2>
+        <form id="packageForm">
+          <label>Package name<input name="name" placeholder="Daily 2GB" required></label>
+          <div class="row">
+            <label>Network<select name="networkId" id="packageNetwork" required></select></label>
+            <label>Duration (minutes)<input name="durationMinutes" type="number" min="1" value="1440" required></label>
+          </div>
+          <div class="row">
+            <label>Data limit MB<input name="dataMB" type="number" min="0" value="2048"></label>
+            <label>Price<input name="price" type="number" min="0" step="0.01" value="1" required></label>
+            <label>Currency<input name="currency" maxlength="8" value="USD" required></label>
+          </div>
+          <button class="btn" type="submit" style="width:100%">Save package</button>
+        </form>
+        <div id="packageList"></div>
+        <h3 class="section-title">Record a sale</h3>
+        <form id="saleForm">
+          <label>Package<select name="packageId" id="salePackage" required></select></label>
+          <div class="row">
+            <label>Quantity<input name="quantity" type="number" min="1" max="100" value="1" required></label>
+            <label>Payment method<input name="paymentMethod" value="EcoCash / cash"></label>
+          </div>
+          <button class="small-btn" type="submit">Record sale (manual)</button>
+        </form>
+        <div id="salesSummary" class="small"></div>
+        <div id="salesList" class="table-wrap"></div>
+      </div>
+
+      <div class="card">
         <h2>Register a WiFi network</h2>
         <form id="netForm">
           <div class="row">
@@ -108,5 +143,6 @@
 
   <script src="/common.js"></script>
   <script src="/admin.js"></script>
+  <script src="/hotspot.js"></script>
 </body>
 </html>

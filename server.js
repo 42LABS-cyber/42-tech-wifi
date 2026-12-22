@@ -25,7 +25,7 @@ app.use(express.json({ limit: '100kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ---------- storage ----------
-let db = { networks: [], tokens: [], devices: [] };
+let db = { networks: [], tokens: [], devices: [], hotspots: [], packages: [], sales: [] };
 
 async function initStorage() {
   if (pool) {
@@ -44,6 +44,13 @@ async function initStorage() {
     if (fs.existsSync(DB_FILE)) db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
     console.log('[42 tech] Storage: data.json');
   }
+  // Backward-compatible additive state migration; existing records remain untouched.
+  db.hotspots = Array.isArray(db.hotspots) ? db.hotspots : [];
+  db.networks = Array.isArray(db.networks) ? db.networks : [];
+  db.tokens = Array.isArray(db.tokens) ? db.tokens : [];
+  db.devices = Array.isArray(db.devices) ? db.devices : [];
+  db.packages = Array.isArray(db.packages) ? db.packages : [];
+  db.sales = Array.isArray(db.sales) ? db.sales : [];
 }
 
 // Writes are queued so they happen in order and never overlap
@@ -119,6 +126,25 @@ function deviceView(d, now = Date.now()) {
 }
 
 // ---------- admin sessions ----------
+// Login throttling is process-local; use a shared store if running multiple instances.
+const loginAttempts = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 8;
+function loginBlocked(key, now = Date.now()) {
+  const entry = loginAttempts.get(key);
+  if (!entry || now - entry.startedAt >= LOGIN_WINDOW_MS) {
+    loginAttempts.set(key, { startedAt: now, count: 0 });
+    return false;
+  }
+  return entry.count >= LOGIN_MAX_ATTEMPTS;
+}
+function recordLoginFailure(key, now = Date.now()) {
+  const entry = loginAttempts.get(key);
+  if (!entry || now - entry.startedAt >= LOGIN_WINDOW_MS) loginAttempts.set(key, { startedAt: now, count: 1 });
+  else entry.count += 1;
+}
+function clearLoginFailures(key) { loginAttempts.delete(key); }
+
 const sessions = new Map();
 function requireAdmin(req, res, next) {
   const h = req.headers.authorization || '';
@@ -185,13 +211,17 @@ app.get('/api/status', (req, res) => {
 
 // ---------- admin API ----------
 app.post('/api/admin/login', (req, res) => {
+  const key = String(req.ip || req.socket?.remoteAddress || 'unknown');
+  if (loginBlocked(key)) return res.status(429).json({ error: 'Too many login attempts. Try again in 15 minutes.' });
   const { username, password } = req.body || {};
   if (username !== ADMIN_USER || password !== ADMIN_PASSWORD) {
+    recordLoginFailure(key);
     return res.status(401).json({ error: 'Wrong username or password' });
   }
-  const token = uid(24);
-  sessions.set(token, Date.now() + 12 * 60 * 60 * 1000);
-  res.json({ token });
+  clearLoginFailures(key);
+  const token = uid(32);
+  sessions.set(token, Date.now() + 4 * 60 * 60 * 1000);
+  res.json({ token, expiresIn: 14400 });
 });
 
 app.post('/api/admin/logout', requireAdmin, (req, res) => {
@@ -326,6 +356,174 @@ app.post('/api/gateway/sync', (req, res) => {
     .filter(d => d.networkId === net.id && deviceView(d, now).category === 'active')
     .map(d => d.mac);
   res.json({ allowed, serverTime: now });
+});
+
+
+// ---------- admin analytics ----------
+app.get('/api/admin/analytics', requireAdmin, (req, res) => {
+  const now = Date.now();
+  const tokenCounts = { total: db.tokens.length, unused: 0, active: 0, expired: 0, revoked: 0 };
+  for (const t of db.tokens) tokenCounts[tokenStatus(t, now)] += 1;
+  const activeDevices = db.devices.filter(d => deviceView(d, now).category === 'active').length;
+  const usedBytes = db.devices.reduce((sum, d) => sum + Math.max(0, Number(d.usedBytes) || 0), 0);
+  res.json({
+    networks: db.networks.length,
+    devices: db.devices.length,
+    activeDevices,
+    tokenCounts,
+    totalDataUsedMB: round(usedBytes / MB),
+    hotspots: db.hotspots.length,
+    hotspotInventoryDevices: db.hotspots.reduce((sum, h) => sum + (h.devices || []).length, 0),
+    packages: db.packages.length,
+    recordedSales: db.sales.filter(s => s.status === 'recorded').length,
+    salesTotals: db.sales.filter(s => s.status === 'recorded').reduce((out, s) => { out[s.currency] = round((out[s.currency] || 0) + s.amount); return out; }, {}),
+    generatedAt: now
+  });
+});
+
+// ---------- packages, voucher batches and sales ledger ----------
+app.get('/api/admin/packages', requireAdmin, (req, res) => {
+  res.json(db.packages.map(p => ({ ...p, salesCount: db.sales.filter(s => s.packageId === p.id && s.status === 'recorded').length })));
+});
+
+app.post('/api/admin/packages', requireAdmin, (req, res) => {
+  const network = db.networks.find(n => n.id === req.body?.networkId);
+  const name = String(req.body?.name || '').trim().slice(0, 60);
+  const durationMinutes = Math.floor(Number(req.body?.durationMinutes));
+  const dataMB = Math.max(0, Math.floor(Number(req.body?.dataMB) || 0));
+  const price = Number(req.body?.price);
+  const currency = String(req.body?.currency || 'USD').trim().toUpperCase().slice(0, 8);
+  if (!network) return res.status(400).json({ error: 'Choose a registered network' });
+  if (!name || !(durationMinutes >= 1 && durationMinutes <= 525600) || !Number.isFinite(price) || price < 0 || price > 1000000) return res.status(400).json({ error: 'Enter a package name, valid duration and non-negative price' });
+  const p = { id: uid(8), networkId: network.id, name, durationMinutes, dataMB, price: round(price), currency, active: true, createdAt: Date.now() };
+  db.packages.push(p); save(); res.status(201).json(p);
+});
+
+app.patch('/api/admin/packages/:id', requireAdmin, (req, res) => {
+  const p = db.packages.find(x => x.id === req.params.id);
+  if (!p) return res.status(404).json({ error: 'Package not found' });
+  if (req.body?.active !== undefined) p.active = Boolean(req.body.active);
+  if (req.body?.name !== undefined) p.name = String(req.body.name).trim().slice(0, 60);
+  if (req.body?.price !== undefined) {
+    const price = Number(req.body.price);
+    if (!Number.isFinite(price) || price < 0 || price > 1000000) return res.status(400).json({ error: 'Invalid price' });
+    p.price = round(price);
+  }
+  save(); res.json(p);
+});
+
+app.post('/api/admin/packages/:id/vouchers', requireAdmin, (req, res) => {
+  const p = db.packages.find(x => x.id === req.params.id && x.active);
+  if (!p) return res.status(404).json({ error: 'Active package not found' });
+  const quantity = Math.floor(Number(req.body?.quantity));
+  if (!(quantity >= 1 && quantity <= 100)) return res.status(400).json({ error: 'Generate between 1 and 100 vouchers per batch' });
+  const vouchers = [];
+  for (let i = 0; i < quantity; i++) {
+    let code; do { code = makeCode(); } while (db.tokens.some(t => t.code === code));
+    const t = { code, networkId: p.networkId, packageId: p.id, durationMinutes: p.durationMinutes, dataMB: p.dataMB, createdAt: Date.now(), activatedAt: null, expiresAt: null, deviceMac: null, usedBytes: 0, revoked: false };
+    db.tokens.push(t); vouchers.push({ code, packageName: p.name });
+  }
+  save(); res.status(201).json({ vouchers, quantity });
+});
+
+// This records a sale entered by the operator; it does not collect or verify payment.
+app.post('/api/admin/sales', requireAdmin, (req, res) => {
+  const p = db.packages.find(x => x.id === req.body?.packageId);
+  if (!p) return res.status(404).json({ error: 'Package not found' });
+  const quantity = Math.floor(Number(req.body?.quantity));
+  if (!(quantity >= 1 && quantity <= 100)) return res.status(400).json({ error: 'Quantity must be from 1 to 100' });
+  const amount = round(p.price * quantity);
+  const sale = { id: uid(8), packageId: p.id, packageName: p.name, quantity, amount, currency: p.currency, paymentMethod: String(req.body?.paymentMethod || 'manual').trim().slice(0, 30), paymentStatus: 'operator-recorded', status: 'recorded', createdAt: Date.now() };
+  db.sales.push(sale); save(); res.status(201).json(sale);
+});
+
+app.get('/api/admin/sales', requireAdmin, (req, res) => {
+  res.json({ sales: [...db.sales].sort((a,b) => b.createdAt-a.createdAt), totals: db.sales.filter(s => s.status === 'recorded').reduce((out,s) => { out[s.currency] = round((out[s.currency] || 0) + s.amount); return out; }, {}) });
+});
+
+// ---------- personal mobile hotspot management ----------
+// This inventory/control plane records the owner's hotspot and manually observed
+// clients. Android browser apps cannot toggle tethering or enforce blocks; a
+// separately installed Android companion with OS-level permissions is required.
+app.get('/api/admin/hotspots', requireAdmin, (req, res) => {
+  res.json(db.hotspots.map(h => ({
+    ...h,
+    devices: (h.devices || []).map(d => ({ ...d }))
+  })));
+});
+
+app.post('/api/admin/hotspots', requireAdmin, (req, res) => {
+  const name = String(req.body?.name || '').trim().slice(0, 60);
+  const ssid = String(req.body?.ssid || '').trim().slice(0, 32);
+  const model = String(req.body?.model || '').trim().slice(0, 80);
+  const notes = String(req.body?.notes || '').trim().slice(0, 500);
+  if (!name) return res.status(400).json({ error: 'Give your mobile hotspot a name' });
+  const hotspot = { id: uid(8), name, ssid, model, notes, createdAt: Date.now(), devices: [] };
+  db.hotspots.push(hotspot);
+  save();
+  res.status(201).json(hotspot);
+});
+
+app.patch('/api/admin/hotspots/:id', requireAdmin, (req, res) => {
+  const h = db.hotspots.find(x => x.id === req.params.id);
+  if (!h) return res.status(404).json({ error: 'Hotspot not found' });
+  if (req.body?.name !== undefined) {
+    const name = String(req.body.name).trim().slice(0, 60);
+    if (!name) return res.status(400).json({ error: 'Hotspot name cannot be empty' });
+    h.name = name;
+  }
+  if (req.body?.ssid !== undefined) h.ssid = String(req.body.ssid).trim().slice(0, 32);
+  if (req.body?.model !== undefined) h.model = String(req.body.model).trim().slice(0, 80);
+  if (req.body?.notes !== undefined) h.notes = String(req.body.notes).trim().slice(0, 500);
+  save();
+  res.json(h);
+});
+
+app.delete('/api/admin/hotspots/:id', requireAdmin, (req, res) => {
+  const before = db.hotspots.length;
+  db.hotspots = db.hotspots.filter(h => h.id !== req.params.id);
+  if (db.hotspots.length === before) return res.status(404).json({ error: 'Hotspot not found' });
+  save();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/hotspots/:id/devices', requireAdmin, (req, res) => {
+  const h = db.hotspots.find(x => x.id === req.params.id);
+  if (!h) return res.status(404).json({ error: 'Hotspot not found' });
+  const label = String(req.body?.label || '').trim().slice(0, 60);
+  const mac = normMac(req.body?.mac);
+  if (!label) return res.status(400).json({ error: 'Enter a device label' });
+  if (mac && !/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac)) return res.status(400).json({ error: 'Enter a valid MAC address' });
+  if (mac && (h.devices || []).some(d => d.mac === mac)) return res.status(409).json({ error: 'That device is already registered' });
+  h.devices = Array.isArray(h.devices) ? h.devices : [];
+  const device = { id: uid(8), label, mac, status: 'allowed', dataLimitMB: Math.max(0, Math.floor(Number(req.body?.dataLimitMB) || 0)), createdAt: Date.now() };
+  h.devices.push(device);
+  save();
+  res.status(201).json(device);
+});
+
+app.patch('/api/admin/hotspots/:id/devices/:deviceId', requireAdmin, (req, res) => {
+  const h = db.hotspots.find(x => x.id === req.params.id);
+  const d = h && (h.devices || []).find(x => x.id === req.params.deviceId);
+  if (!d) return res.status(404).json({ error: 'Device not found' });
+  if (req.body?.status !== undefined) {
+    if (!['allowed', 'blocked'].includes(req.body.status)) return res.status(400).json({ error: 'Status must be allowed or blocked' });
+    d.status = req.body.status;
+  }
+  if (req.body?.label !== undefined) d.label = String(req.body.label).trim().slice(0, 60);
+  if (req.body?.dataLimitMB !== undefined) d.dataLimitMB = Math.max(0, Math.floor(Number(req.body.dataLimitMB) || 0));
+  save();
+  res.json(d);
+});
+
+app.delete('/api/admin/hotspots/:id/devices/:deviceId', requireAdmin, (req, res) => {
+  const h = db.hotspots.find(x => x.id === req.params.id);
+  if (!h) return res.status(404).json({ error: 'Hotspot not found' });
+  const before = (h.devices || []).length;
+  h.devices = (h.devices || []).filter(d => d.id !== req.params.deviceId);
+  if (h.devices.length === before) return res.status(404).json({ error: 'Device not found' });
+  save();
+  res.json({ ok: true });
 });
 
 // ---------- start ----------
