@@ -80,7 +80,8 @@
     $('#login').classList.add('hidden');
     $('#app').classList.remove('hidden');
     loadNetworks();
-    loadAnalytics();\n    loadCommerce();
+    loadAnalytics();
+    loadCommerce();
   }
 
   async function loadAnalytics() {
@@ -302,11 +303,13 @@
   $('#packageList').addEventListener('click', async e => {
     const v=e.target.closest('[data-voucher-package]'); const a=e.target.closest('[data-package-active]');
     try {
-      if(v){ const quantity=Number(prompt('How many vouchers? (1–100)','10')); if(!Number.isInteger(quantity)||quantity<1||quantity>100)return; const result=await api('/api/admin/packages/'+encodeURIComponent(v.dataset.voucherPackage)+'/vouchers',{method:'POST',body:{quantity}}); const w=window.open('','_blank'); if(w){w.document.write('<pre>'+result.vouchers.map(x=>x.code).join('\n')+'</pre>');w.document.close();} toast(quantity+' voucher codes generated'); }
+      if(v){ const quantity=Number(prompt('How many vouchers? (1–100)','10')); if(!Number.isInteger(quantity)||quantity<1||quantity>100)return; const result=await api('/api/admin/packages/'+encodeURIComponent(v.dataset.voucherPackage)+'/vouchers',{method:'POST',body:{quantity}}); const w=window.open('','_blank'); if(w){w.document.write('<pre>'+result.vouchers.map(x=>x.code).join('
+')+'</pre>');w.document.close();} toast(quantity+' voucher codes generated'); }
       if(a){await api('/api/admin/packages/'+encodeURIComponent(a.dataset.packageActive),{method:'PATCH',body:{active:a.dataset.active==='true'}}); await loadCommerce();}
     } catch(err){toast(err.message,true);}
   });
-\n  // ----- install button -----
+
+  // ----- install button -----
   window.addEventListener('beforeinstallprompt', () => $('#installBtn').classList.remove('hidden'));
 
   if (token) showApp();
