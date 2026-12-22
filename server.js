@@ -25,7 +25,7 @@ app.use(express.json({ limit: '100kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ---------- storage ----------
-let db = { networks: [], tokens: [], devices: [] };
+let db = { networks: [], tokens: [], devices: [], hotspots: [] };
 
 async function initStorage() {
   if (pool) {
@@ -44,6 +44,11 @@ async function initStorage() {
     if (fs.existsSync(DB_FILE)) db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
     console.log('[42 tech] Storage: data.json');
   }
+  // Backward-compatible additive state migration; existing records remain untouched.
+  db.hotspots = Array.isArray(db.hotspots) ? db.hotspots : [];
+  db.networks = Array.isArray(db.networks) ? db.networks : [];
+  db.tokens = Array.isArray(db.tokens) ? db.tokens : [];
+  db.devices = Array.isArray(db.devices) ? db.devices : [];
 }
 
 // Writes are queued so they happen in order and never overlap
@@ -326,6 +331,92 @@ app.post('/api/gateway/sync', (req, res) => {
     .filter(d => d.networkId === net.id && deviceView(d, now).category === 'active')
     .map(d => d.mac);
   res.json({ allowed, serverTime: now });
+});
+
+
+// ---------- personal mobile hotspot management ----------
+// This inventory/control plane records the owner's hotspot and manually observed
+// clients. Android browser apps cannot toggle tethering or enforce blocks; a
+// separately installed Android companion with OS-level permissions is required.
+app.get('/api/admin/hotspots', requireAdmin, (req, res) => {
+  res.json(db.hotspots.map(h => ({
+    ...h,
+    devices: (h.devices || []).map(d => ({ ...d }))
+  })));
+});
+
+app.post('/api/admin/hotspots', requireAdmin, (req, res) => {
+  const name = String(req.body?.name || '').trim().slice(0, 60);
+  const ssid = String(req.body?.ssid || '').trim().slice(0, 32);
+  const model = String(req.body?.model || '').trim().slice(0, 80);
+  const notes = String(req.body?.notes || '').trim().slice(0, 500);
+  if (!name) return res.status(400).json({ error: 'Give your mobile hotspot a name' });
+  const hotspot = { id: uid(8), name, ssid, model, notes, createdAt: Date.now(), devices: [] };
+  db.hotspots.push(hotspot);
+  save();
+  res.status(201).json(hotspot);
+});
+
+app.patch('/api/admin/hotspots/:id', requireAdmin, (req, res) => {
+  const h = db.hotspots.find(x => x.id === req.params.id);
+  if (!h) return res.status(404).json({ error: 'Hotspot not found' });
+  if (req.body?.name !== undefined) {
+    const name = String(req.body.name).trim().slice(0, 60);
+    if (!name) return res.status(400).json({ error: 'Hotspot name cannot be empty' });
+    h.name = name;
+  }
+  if (req.body?.ssid !== undefined) h.ssid = String(req.body.ssid).trim().slice(0, 32);
+  if (req.body?.model !== undefined) h.model = String(req.body.model).trim().slice(0, 80);
+  if (req.body?.notes !== undefined) h.notes = String(req.body.notes).trim().slice(0, 500);
+  save();
+  res.json(h);
+});
+
+app.delete('/api/admin/hotspots/:id', requireAdmin, (req, res) => {
+  const before = db.hotspots.length;
+  db.hotspots = db.hotspots.filter(h => h.id !== req.params.id);
+  if (db.hotspots.length === before) return res.status(404).json({ error: 'Hotspot not found' });
+  save();
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/hotspots/:id/devices', requireAdmin, (req, res) => {
+  const h = db.hotspots.find(x => x.id === req.params.id);
+  if (!h) return res.status(404).json({ error: 'Hotspot not found' });
+  const label = String(req.body?.label || '').trim().slice(0, 60);
+  const mac = normMac(req.body?.mac);
+  if (!label) return res.status(400).json({ error: 'Enter a device label' });
+  if (mac && !/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(mac)) return res.status(400).json({ error: 'Enter a valid MAC address' });
+  if (mac && (h.devices || []).some(d => d.mac === mac)) return res.status(409).json({ error: 'That device is already registered' });
+  h.devices = Array.isArray(h.devices) ? h.devices : [];
+  const device = { id: uid(8), label, mac, status: 'allowed', dataLimitMB: Math.max(0, Math.floor(Number(req.body?.dataLimitMB) || 0)), createdAt: Date.now() };
+  h.devices.push(device);
+  save();
+  res.status(201).json(device);
+});
+
+app.patch('/api/admin/hotspots/:id/devices/:deviceId', requireAdmin, (req, res) => {
+  const h = db.hotspots.find(x => x.id === req.params.id);
+  const d = h && (h.devices || []).find(x => x.id === req.params.deviceId);
+  if (!d) return res.status(404).json({ error: 'Device not found' });
+  if (req.body?.status !== undefined) {
+    if (!['allowed', 'blocked'].includes(req.body.status)) return res.status(400).json({ error: 'Status must be allowed or blocked' });
+    d.status = req.body.status;
+  }
+  if (req.body?.label !== undefined) d.label = String(req.body.label).trim().slice(0, 60);
+  if (req.body?.dataLimitMB !== undefined) d.dataLimitMB = Math.max(0, Math.floor(Number(req.body.dataLimitMB) || 0));
+  save();
+  res.json(d);
+});
+
+app.delete('/api/admin/hotspots/:id/devices/:deviceId', requireAdmin, (req, res) => {
+  const h = db.hotspots.find(x => x.id === req.params.id);
+  if (!h) return res.status(404).json({ error: 'Hotspot not found' });
+  const before = (h.devices || []).length;
+  h.devices = (h.devices || []).filter(d => d.id !== req.params.deviceId);
+  if (h.devices.length === before) return res.status(404).json({ error: 'Device not found' });
+  save();
+  res.json({ ok: true });
 });
 
 // ---------- start ----------
