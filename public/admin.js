@@ -80,6 +80,25 @@
     $('#login').classList.add('hidden');
     $('#app').classList.remove('hidden');
     loadNetworks();
+    loadAnalytics();
+  }
+
+  async function loadAnalytics() {
+    try {
+      const a = await api('/api/admin/analytics');
+      $('#analytics').innerHTML = [
+        ['Networks', a.networks],
+        ['Connected now', a.activeDevices],
+        ['Devices seen', a.devices],
+        ['Tokens total', a.tokenCounts.total],
+        ['Tokens active', a.tokenCounts.active],
+        ['Tokens unused', a.tokenCounts.unused],
+        ['Data used', a.totalDataUsedMB + ' MB'],
+        ['Hotspots', a.hotspots]
+      ].map(([label, value]) => `<div class="stat"><span class="small">${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
+    } catch (err) {
+      $('#analytics').innerHTML = '<p class="small">Analytics unavailable: ' + esc(err.message) + '</p>';
+    }
   }
 
   // ----- networks -----
