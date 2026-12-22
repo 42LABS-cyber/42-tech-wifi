@@ -1,0 +1,23 @@
+name: 42 TECH WIFI checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, feature/42-tech-wifi-v2]
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install
+      - name: Check server and browser JavaScript syntax
+        run: |
+          node --check server.js
+          node --check public/admin.js
+          node --check public/hotspot.js
+          node --check public/common.js
