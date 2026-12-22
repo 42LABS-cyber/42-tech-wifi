@@ -374,6 +374,9 @@ app.get('/api/admin/analytics', requireAdmin, (req, res) => {
     totalDataUsedMB: round(usedBytes / MB),
     hotspots: db.hotspots.length,
     hotspotInventoryDevices: db.hotspots.reduce((sum, h) => sum + (h.devices || []).length, 0),
+    packages: db.packages.length,
+    recordedSales: db.sales.filter(s => s.status === 'recorded').length,
+    salesTotals: db.sales.filter(s => s.status === 'recorded').reduce((out, s) => { out[s.currency] = round((out[s.currency] || 0) + s.amount); return out; }, {}),
     generatedAt: now
   });
 });
