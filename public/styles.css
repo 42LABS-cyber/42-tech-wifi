@@ -110,3 +110,6 @@ th { color: var(--muted); font-weight: 600; }
 
 /* V2 analytics summary */
 .stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-top:12px}.stat{display:flex;flex-direction:column;gap:6px;padding:14px;border:1px solid rgba(82,215,255,.22);border-radius:12px;background:rgba(10,20,38,.72)}.stat strong{font-size:1.45rem;color:#8fffe0;overflow-wrap:anywhere}
+
+/* Mobile hotspot platform */
+.hotspot-settings-link{display:inline-block;color:var(--accent);font-weight:650;text-decoration:underline;margin:2px 0 10px}.hotspot-create-form,.hotspot-profile-form{margin-top:12px}.hotspot-profile-form{padding:12px;border:1px solid var(--line);border-radius:10px;background:rgba(8,16,32,.24)}.hotspot-profile-form label{margin-bottom:8px}.hotspot-device-form input,.hotspot-profile-form input{min-width:0}
