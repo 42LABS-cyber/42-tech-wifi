@@ -86,6 +86,24 @@
         <div id="salesList" class="table-wrap"></div>
       </div>
 
+      <section class="card" id="mobileHotspotPlatform">
+        <h2>Mobile Hotspot Management</h2>
+        <p class="small">Create and maintain your personal hotspot profiles, keep a device list, and record allowed or blocked devices.</p>
+        <div class="msg warn">Web control limitation: this dashboard cannot switch Android tethering on/off, discover live hotspot clients, or enforce blocks/data caps. Those actions require an Android companion app with the required system permissions or a compatible router/gateway.</div>
+        <p><a class="hotspot-settings-link" href="intent:#Intent;action=android.settings.TETHER_SETTINGS;end">Open Android hotspot settings</a></p>
+        <form id="hotspotForm" class="hotspot-create-form">
+          <div class="row">
+            <label>Hotspot name<input name="name" maxlength="60" placeholder="My phone hotspot" required></label>
+            <label>WiFi name (SSID)<input name="ssid" maxlength="32" placeholder="42-RIMURU"></label>
+          </div>
+          <div class="row">
+            <label>Phone / hotspot model<input name="model" maxlength="80" placeholder="Phone model"></label>
+            <label>Notes<input name="notes" maxlength="500" placeholder="Carrier, plan or setup notes"></label>
+          </div>
+          <button class="btn" type="submit">Add my hotspot</button>
+        </form>
+        <div id="hotspotList" aria-live="polite"><p class="small">Loading hotspot profiles…</p></div>
+      </section>
       <div class="card">
         <h2>Register a WiFi network</h2>
         <form id="netForm">
