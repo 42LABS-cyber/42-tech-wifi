@@ -106,3 +106,7 @@ th { color: var(--muted); font-weight: 600; }
 .hotspot-device-form button { grid-column:1/-1; }
 .hotspot-device { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:9px 0; border-bottom:1px solid var(--line); }
 @media(max-width:520px){ .hotspot-device-form{grid-template-columns:1fr}.row{flex-wrap:wrap}.row>*{min-width:100%} }
+
+
+/* V2 analytics summary */
+.stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-top:12px}.stat{display:flex;flex-direction:column;gap:6px;padding:14px;border:1px solid rgba(82,215,255,.22);border-radius:12px;background:rgba(10,20,38,.72)}.stat strong{font-size:1.45rem;color:#8fffe0;overflow-wrap:anywhere}
