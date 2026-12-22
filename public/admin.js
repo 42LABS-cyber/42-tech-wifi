@@ -80,7 +80,7 @@
     $('#login').classList.add('hidden');
     $('#app').classList.remove('hidden');
     loadNetworks();
-    loadAnalytics();
+    loadAnalytics();\n    loadCommerce();
   }
 
   async function loadAnalytics() {
@@ -276,7 +276,37 @@
     } catch (err) { toast(err.message, true); }
   }
 
-  // ----- install button -----
+
+  // ----- packages, vouchers and manual sales ledger -----
+  async function loadCommerce() {
+    try {
+      const [packages, sales] = await Promise.all([api('/api/admin/packages'), api('/api/admin/sales')]);
+      const active = packages.filter(p => p.active);
+      $('#packageNetwork').innerHTML = (await api('/api/admin/networks')).map(n => `<option value="${esc(n.id)}">${esc(n.name)}</option>`).join('');
+      $('#salePackage').innerHTML = active.map(p => `<option value="${esc(p.id)}">${esc(p.name)} — ${esc(p.price)} ${esc(p.currency)}</option>`).join('');
+      $('#packageList').innerHTML = packages.length ? packages.map(p => `<div class="net-card"><strong>${esc(p.name)}</strong><span class="small">${esc(p.durationMinutes)} min · ${p.dataMB ? esc(p.dataMB)+' MB' : 'Unlimited'} · ${esc(p.price)} ${esc(p.currency)} · Recorded sales: ${esc(p.salesCount)}</span><div class="btns"><button class="small-btn" data-voucher-package="${esc(p.id)}">Generate vouchers</button><button class="small-btn ghost" data-package-active="${esc(p.id)}" data-active="${p.active ? 'false':'true'}">${p.active ? 'Deactivate':'Activate'}</button></div></div>`).join('') : '<p class="small">No packages created.</p>';
+      $('#salesSummary').textContent = 'Operator-recorded totals: ' + Object.entries(sales.totals).map(([currency, amount]) => amount + ' ' + currency).join(' · ');
+      $('#salesList').innerHTML = sales.sales.length ? '<table><thead><tr><th>Package</th><th>Qty</th><th>Amount</th><th>Method</th><th>Status</th></tr></thead><tbody>' + sales.sales.map(s => `<tr><td>${esc(s.packageName)}</td><td>${esc(s.quantity)}</td><td>${esc(s.amount)} ${esc(s.currency)}</td><td>${esc(s.paymentMethod)}</td><td>${esc(s.paymentStatus)}</td></tr>`).join('') + '</tbody></table>' : '<p class="small">No sales recorded.</p>';
+    } catch (err) { toast('Commerce: ' + err.message, true); }
+  }
+  $('#packageForm').addEventListener('submit', async e => {
+    e.preventDefault(); const f=e.target; const body=Object.fromEntries(new FormData(f).entries());
+    try { await api('/api/admin/packages',{method:'POST',body}); f.reset(); await loadCommerce(); toast('Package saved'); }
+    catch(err){toast(err.message,true);}
+  });
+  $('#saleForm').addEventListener('submit', async e => {
+    e.preventDefault(); const f=e.target; const body=Object.fromEntries(new FormData(f).entries());
+    try { const s=await api('/api/admin/sales',{method:'POST',body}); await loadCommerce(); toast('Sale recorded: '+s.amount+' '+s.currency); }
+    catch(err){toast(err.message,true);}
+  });
+  $('#packageList').addEventListener('click', async e => {
+    const v=e.target.closest('[data-voucher-package]'); const a=e.target.closest('[data-package-active]');
+    try {
+      if(v){ const quantity=Number(prompt('How many vouchers? (1–100)','10')); if(!Number.isInteger(quantity)||quantity<1||quantity>100)return; const result=await api('/api/admin/packages/'+encodeURIComponent(v.dataset.voucherPackage)+'/vouchers',{method:'POST',body:{quantity}}); const w=window.open('','_blank'); if(w){w.document.write('<pre>'+result.vouchers.map(x=>x.code).join('\n')+'</pre>');w.document.close();} toast(quantity+' voucher codes generated'); }
+      if(a){await api('/api/admin/packages/'+encodeURIComponent(a.dataset.packageActive),{method:'PATCH',body:{active:a.dataset.active==='true'}}); await loadCommerce();}
+    } catch(err){toast(err.message,true);}
+  });
+\n  // ----- install button -----
   window.addEventListener('beforeinstallprompt', () => $('#installBtn').classList.remove('hidden'));
 
   if (token) showApp();
