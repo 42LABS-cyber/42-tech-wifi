@@ -48,7 +48,9 @@ async function initStorage() {
   db.hotspots = Array.isArray(db.hotspots) ? db.hotspots : [];
   db.networks = Array.isArray(db.networks) ? db.networks : [];
   db.tokens = Array.isArray(db.tokens) ? db.tokens : [];
-  db.devices = Array.isArray(db.devices) ? db.devices : [];\n  db.packages = Array.isArray(db.packages) ? db.packages : [];\n  db.sales = Array.isArray(db.sales) ? db.sales : [];
+  db.devices = Array.isArray(db.devices) ? db.devices : [];
+  db.packages = Array.isArray(db.packages) ? db.packages : [];
+  db.sales = Array.isArray(db.sales) ? db.sales : [];
 }
 
 // Writes are queued so they happen in order and never overlap
