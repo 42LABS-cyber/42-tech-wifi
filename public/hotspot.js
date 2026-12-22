@@ -31,6 +31,15 @@
           </div>
           <span class="badge b-active">Personal</span>
         </div>
+        <form class="hotspot-profile-form" data-edit-hotspot="${esc(h.id)}">
+          <label>Hotspot name<input name="name" maxlength="60" value="${esc(h.name)}" required></label>
+          <div class="row">
+            <label>SSID<input name="ssid" maxlength="32" value="${esc(h.ssid || '')}"></label>
+            <label>Phone / model<input name="model" maxlength="80" value="${esc(h.model || '')}"></label>
+          </div>
+          <label>Notes<input name="notes" maxlength="500" value="${esc(h.notes || '')}"></label>
+          <button class="small-btn ghost" type="submit">Save profile</button>
+        </form>
         <div class="hotspot-actions">
           <button class="small-btn ghost" data-refresh-hotspots>Refresh</button>
           <button class="small-btn danger" data-delete-hotspot="${esc(h.id)}">Remove record</button>
@@ -70,12 +79,17 @@
   });
 
   list.addEventListener('submit', async event => {
-    const f = event.target.closest('[data-add-device]');
-    if (!f) return;
+    const profile = event.target.closest('[data-edit-hotspot]');
+    const device = event.target.closest('[data-add-device]');
+    if (!profile && !device) return;
     event.preventDefault();
-    const body = Object.fromEntries(new FormData(f).entries());
+    const body = Object.fromEntries(new FormData(event.target).entries());
     try {
-      await request('/api/admin/hotspots/' + encodeURIComponent(f.dataset.addDevice) + '/devices', { method: 'POST', body });
+      if (profile) {
+        await request('/api/admin/hotspots/' + encodeURIComponent(profile.dataset.editHotspot), { method: 'PATCH', body });
+      } else {
+        await request('/api/admin/hotspots/' + encodeURIComponent(device.dataset.addDevice) + '/devices', { method: 'POST', body });
+      }
       await load();
     } catch (error) { alert(error.message); }
   });
