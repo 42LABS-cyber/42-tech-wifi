@@ -124,6 +124,25 @@ function deviceView(d, now = Date.now()) {
 }
 
 // ---------- admin sessions ----------
+// Login throttling is process-local; use a shared store if running multiple instances.
+const loginAttempts = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 8;
+function loginBlocked(key, now = Date.now()) {
+  const entry = loginAttempts.get(key);
+  if (!entry || now - entry.startedAt >= LOGIN_WINDOW_MS) {
+    loginAttempts.set(key, { startedAt: now, count: 0 });
+    return false;
+  }
+  return entry.count >= LOGIN_MAX_ATTEMPTS;
+}
+function recordLoginFailure(key, now = Date.now()) {
+  const entry = loginAttempts.get(key);
+  if (!entry || now - entry.startedAt >= LOGIN_WINDOW_MS) loginAttempts.set(key, { startedAt: now, count: 1 });
+  else entry.count += 1;
+}
+function clearLoginFailures(key) { loginAttempts.delete(key); }
+
 const sessions = new Map();
 function requireAdmin(req, res, next) {
   const h = req.headers.authorization || '';
@@ -190,13 +209,17 @@ app.get('/api/status', (req, res) => {
 
 // ---------- admin API ----------
 app.post('/api/admin/login', (req, res) => {
+  const key = String(req.ip || req.socket?.remoteAddress || 'unknown');
+  if (loginBlocked(key)) return res.status(429).json({ error: 'Too many login attempts. Try again in 15 minutes.' });
   const { username, password } = req.body || {};
   if (username !== ADMIN_USER || password !== ADMIN_PASSWORD) {
+    recordLoginFailure(key);
     return res.status(401).json({ error: 'Wrong username or password' });
   }
-  const token = uid(24);
-  sessions.set(token, Date.now() + 12 * 60 * 60 * 1000);
-  res.json({ token });
+  clearLoginFailures(key);
+  const token = uid(32);
+  sessions.set(token, Date.now() + 4 * 60 * 60 * 1000);
+  res.json({ token, expiresIn: 14400 });
 });
 
 app.post('/api/admin/logout', requireAdmin, (req, res) => {
@@ -333,6 +356,25 @@ app.post('/api/gateway/sync', (req, res) => {
   res.json({ allowed, serverTime: now });
 });
 
+
+// ---------- admin analytics ----------
+app.get('/api/admin/analytics', requireAdmin, (req, res) => {
+  const now = Date.now();
+  const tokenCounts = { total: db.tokens.length, unused: 0, active: 0, expired: 0, revoked: 0 };
+  for (const t of db.tokens) tokenCounts[tokenStatus(t, now)] += 1;
+  const activeDevices = db.devices.filter(d => deviceView(d, now).category === 'active').length;
+  const usedBytes = db.devices.reduce((sum, d) => sum + Math.max(0, Number(d.usedBytes) || 0), 0);
+  res.json({
+    networks: db.networks.length,
+    devices: db.devices.length,
+    activeDevices,
+    tokenCounts,
+    totalDataUsedMB: round(usedBytes / MB),
+    hotspots: db.hotspots.length,
+    hotspotInventoryDevices: db.hotspots.reduce((sum, h) => sum + (h.devices || []).length, 0),
+    generatedAt: now
+  });
+});
 
 // ---------- personal mobile hotspot management ----------
 // This inventory/control plane records the owner's hotspot and manually observed
